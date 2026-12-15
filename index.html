@@ -410,7 +410,7 @@ if (DEMO) { WS.admin = true; if (WS.cur === "main") WS.cur = "teacher"; S = load
 const SYNC_URL = "https://yfinjbgozqmtmlensjxe.supabase.co/rest/v1/rpc/s2r_sync"; // Step2Read results database (Supabase)
 const SYNC_PUBLIC_KEY = SB_KEY; // results are accepted only from a signed-in, active account
 const SYNC_KEY = "s2r-pilot-2026";
-const APP_VERSION = "1.8";
+const APP_VERSION = "1.8.1";
 const Sync = (() => {
   const META = "step2read.sync." + (Auth.uid() || "none");
   let meta = {}; try { meta = JSON.parse(localStorage.getItem(META) || "{}"); } catch (e) {}
@@ -2078,13 +2078,13 @@ const Gate = (() => {
     const bad = [people, schools, summary, learners].find((r) => !r.ok);
     if (bad) { if (bad.status === 401) { await Auth.token(true); } G.data = { error: bad.offline ? "Couldn't reach the programme database. Check the internet and tap Refresh." : "The programme data couldn't load. Tap Refresh to try again." }; draw(); return; }
     G.data = { people: people.j || [], schools: schools.j || [], allLearners: learners.j || [], at: new Date().toISOString() };
-    if ((me() || {}).role === "super_admin") { const dl = await Auth.rpc("s2r_demo_list"); G.data.demo = dl.ok && dl.j && dl.j.ok ? dl.j.links || [] : null; }
+    if (["super_admin", "linchpin_admin"].includes((me() || {}).role)) { const dl = await Auth.rpc("s2r_demo_list"); G.data.demo = dl.ok && dl.j && dl.j.ok ? dl.j.links || [] : null; }
     scope();
     draw();
   }
   function vPortal() {
     const p = me(); const sup = isProg(p);
-    const tabs = [["overview", "Overview"], ["results", "Results"], ["people", "People"]].concat(sup ? [["schools", "Schools"]] : []).concat(p.role === "super_admin" ? [["demo", "Demo links"]] : []);
+    const tabs = [["overview", "Overview"], ["results", "Results"], ["people", "People"]].concat(sup ? [["schools", "Schools"]] : []).concat(["super_admin", "linchpin_admin"].includes(p.role) ? [["demo", "Demo links"]] : []);
     if (!G.data && !G.loading) setTimeout(() => loadData(), 0);
     const scope = sup ? "All schools" : esc(p.school_code || "");
     const D = G.data || {};
@@ -2240,12 +2240,13 @@ const Gate = (() => {
       <label class="f">Type <b>${esc(s.code)}</b> to confirm<input id="del_confirm" autocomplete="off" autocapitalize="characters" style="text-transform:uppercase"></label>
       <div class="row"><button class="btn danger" ${G.busy ? "disabled" : ""}>Delete permanently</button><button type="button" class="btn ghost" data-g="editClose">Cancel</button></div></form>`;
   }
-  // ---- Demo links (super admin only): create, share, watch activity, switch off
+  // ---- Demo links: the super admin creates them; the super admin and programme admins share, watch activity, extend and switch off
   const DEMO_URL = "https://step2read.linchpineducation.com/";   // demo links use the Step2Read address on the Linchpin domain (same app, hosted on Netlify)
   const demoUrl = (code) => DEMO_URL + "#demo=" + code;
   const demoMsg = (l) => `Hello! Here is your link to explore Step2Read, our foundational reading programme app:\n\n${demoUrl(l.code)}\n\nTry it as a teacher or as a parent. Everything you try stays on your phone. The link works until ${new Date(l.expires_at).toLocaleDateString("en-GB", { day: "numeric", month: "long" })}.`;
   function pDemo(D, p) {
-    if (p.role !== "super_admin") return `<div class="card"><p class="muted">Only the super admin can manage demo links.</p></div>`;
+    const canMake = p.role === "super_admin";
+    if (!canMake && p.role !== "linchpin_admin") return `<div class="card"><p class="muted">Only the super admin and programme admins can see demo links.</p></div>`;
     if (!D.demo) return `<div class="banner">Demo links couldn't load. Tap Refresh to try again.</div>`;
     const now = Date.now();
     const st = (l) => (!l.active ? ["Switched off", ""] : new Date(l.expires_at).getTime() < now ? ["Expired", ""] : ["Active", "ok"]);
@@ -2254,12 +2255,13 @@ const Gate = (() => {
         <p class="small"><b>${esc(demoUrl(nw.code))}</b></p>
         <div class="row"><a class="btn primary" href="https://wa.me/?text=${encodeURIComponent(demoMsg(nw))}" target="_blank" rel="noopener">Send on WhatsApp</a><button class="btn" data-g="demoCopy" data-code="${esc(nw.code)}">Copy message</button><button class="btn ghost" data-g="demoDone">Done</button></div>
         <p class="small muted">WhatsApp opens so you can choose who to send it to.</p></div>` : ""}
-      <form class="card stack-s" id="g_demo" novalidate><h3>Create a demo link</h3>
+      ${canMake ? `<form class="card stack-s" id="g_demo" novalidate><h3>Create a demo link</h3>
         <p class="small muted">Visitors explore Step2Read as a teacher or parent with no account. Nothing they enter is sent or recorded; you see only when the link is opened, on how many phones, and the name and organisation they choose to give.</p>
         <label class="f">Who is it for?<input id="d_label" placeholder="e.g. Pursue – Harriet" maxlength="80" required></label>
         <div class="grid2"><label class="f">Works for<select id="d_days">${[7, 14, 30].map((d) => `<option value="${d}" ${d === 14 ? "selected" : ""}>${d} days</option>`).join("")}</select></label>
           <label class="f">Phones allowed<select id="d_phones">${[1, 2, 3, 5, 10, 25].map((d) => `<option value="${d}" ${d === 3 ? "selected" : ""}>${d}</option>`).join("")}</select></label></div>
-        <div class="row"><button class="btn primary" ${G.busy ? "disabled" : ""}>Create link</button></div></form>
+        <div class="row"><button class="btn primary" ${G.busy ? "disabled" : ""}>Create link</button></div></form>` : `<div class="card stack-s"><h3>Demo links</h3>
+        <p class="small muted">Visitors explore Step2Read as a teacher or parent with no account. Nothing they enter is sent or recorded. You can share these links, see when and how often they're opened, add time and switch them off or on. New links are created by the super admin.</p></div>`}
       <div class="card"><div class="list">${D.demo.map((l) => { const [t, cls] = st(l); const opens = l.opens || []; const n = opens.reduce((a, o) => a + (o.opens || 0), 0);
         const last = opens.reduce((a, o) => (a && a > o.last_at ? a : o.last_at), null);
         const who = opens.filter((o) => o.visitor_name || o.visitor_org).map((o) => esc([o.visitor_name, o.visitor_org].filter(Boolean).join(", ")));
@@ -2269,7 +2271,7 @@ const Gate = (() => {
           <div class="small muted">${esc(demoUrl(l.code))}</div></div>
           <div class="row pa"><button class="btn mat" data-g="demoCopy" data-code="${esc(l.code)}">Copy message</button>
             <button class="btn mat" data-g="demoExtend" data-code="${esc(l.code)}">Add 14 days</button>
-            ${l.active ? `<button class="btn mat danger" data-g="demoOff" data-code="${esc(l.code)}">Switch off</button>` : `<button class="btn mat" data-g="demoOn" data-code="${esc(l.code)}">Switch on</button>`}</div></div>`; }).join("") || `<p class="muted">No demo links yet.</p>`}</div></div>`;
+            ${l.active ? `<button class="btn mat danger" data-g="demoOff" data-code="${esc(l.code)}">Switch off</button>` : `<button class="btn mat" data-g="demoOn" data-code="${esc(l.code)}">Switch on</button>`}</div></div>`; }).join("") || `<p class="muted">${canMake ? "No demo links yet." : "No demo links yet. Ask the super admin to create one."}</p>`}</div></div>`;
   }
   function pSchools(D) {
     const count = (c) => D.people.filter((x) => x.school_code === c && x.role === "facilitator").length;
