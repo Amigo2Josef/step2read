@@ -284,7 +284,7 @@ const Auth = (() => {
     if (link) history.replaceState(null, "", location.pathname + location.search);
   } catch (e) {}
   // An email link opened while the app is already open in this tab: reload so it is read fresh.
-  window.addEventListener("hashchange", () => { if (/access_token=|error_code=|error=|join=/.test(location.hash)) location.reload(); });
+  window.addEventListener("hashchange", () => { if (/access_token=|error_code=|error=|join=|demo=/.test(location.hash)) location.reload(); });
 
   async function api(path, opts = {}, token) {
     const headers = { apikey: SB_KEY, "Content-Type": "application/json" };
@@ -331,6 +331,26 @@ const Auth = (() => {
     setSession, keep, token, api, rpc, get, fn, refreshProfile, signOut,
   };
 })();
+// Demo links (#demo=CODE): no account, everything stays on the visitor's phone and is never sent. The link is checked
+// against the programme database (expiry, switch-off, number of phones); only "this link was opened" is recorded.
+const DEMO = (() => {
+  const SK = "step2read.demo"; let d = null;
+  try { d = JSON.parse(localStorage.getItem(SK) || "null"); } catch (e) {}
+  try { const h = new URLSearchParams(location.hash.slice(1)); const c = (h.get("demo") || "").trim().toUpperCase();
+    if (c) { if (!d || d.code !== c) d = { code: c, ok: false, device: (d && d.device) || Math.random().toString(36).slice(2, 10) + Date.now().toString(36) };
+      localStorage.setItem(SK, JSON.stringify(d)); history.replaceState(null, "", location.pathname + location.search); } } catch (e) {}
+  if (d && !d.device) d.device = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  return d;   // null: not a demo
+})();
+function demoKeep() { try { localStorage.setItem("step2read.demo", JSON.stringify(DEMO)); } catch (e) {} }
+const DEMO_MAX_LEARNERS = 10, DEMO_WEEKS = 2;
+async function demoCheck(name, org) {   // asks the programme database whether this demo link may be used on this phone
+  const r = await Auth.api("/rest/v1/rpc/s2r_demo_start", { method: "POST", body: { p_code: DEMO.code, p_device: DEMO.device, p_name: name || null, p_org: org || null } });
+  if (r.offline) return { offline: true };
+  const j = r.j || {};
+  if (r.ok && j.ok) { DEMO.ok = true; DEMO.label = j.label || ""; DEMO.until = j.expires_at; DEMO.checked = new Date().toISOString(); delete DEMO.locked; demoKeep(); return { ok: true }; }
+  return { ok: false, code: j.code || "unknown", error: j.error || "This demo link isn't working. Ask for a new one." };
+}
 const NOT_REAL = ["DEMO", "TEST", "PRACTICE"];   // never programme data: the demo class, super admin entries (TEST) and onboarding practice classes (PRACTICE)
 const isPhoneOnly = (e) => /@phone\.step2read\.invalid$/.test(String(e || ""));   // placeholder login address for people invited by WhatsApp (never emailed)
 const phoneLocal = (ph) => (ph ? "0" + String(ph).slice(3) : "");
@@ -355,9 +375,9 @@ function setCycle(w) { CYCLE = Math.max(2, Math.min(30, Math.round(+w) || 10)); 
 const TERM_WEEKS = 10, CONSOLIDATION = 0.8, PRACTICE_W = 0.5, PARENT_EFF = 0.8, GAIN_BASE = 1.5, GAIN_CAP = 3;
 const FORMS = ["A", "B", "C"];
 const LEGACY_KEY = "step2read.v1";
-const KEY = Auth.uid() ? "step2read.u." + Auth.uid() : "step2read.signedout";
+const KEY = DEMO ? "step2read.demo." + DEMO.code : Auth.uid() ? "step2read.u." + Auth.uid() : "step2read.signedout";
 (function startFresh() { // the pilot starts clean: practice data from before accounts is removed when someone signs in on this phone
-  if (!Auth.uid()) return;
+  if (!Auth.uid() || DEMO) return;
   try { const drop = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i);
       if (k === LEGACY_KEY || k.startsWith(LEGACY_KEY + ":") || k === "step2read.sync") drop.push(k); } // data from before accounts only; simulation classes (KEY + ":…") are kept
     drop.forEach((k) => localStorage.removeItem(k)); } catch (e) {}
@@ -371,8 +391,8 @@ for (const [u, d] of Object.entries(DATA.units)) if (+u >= 1 && +u <= 7) for (co
 let S = blank();
 function blank() { return { v: 1, mode: null, setup: {}, learners: [], plan: null, example: false, ui: { screen: "welcome" } }; }
 // Workspaces: each portal keeps its own data on this phone ("main" is the original, single-user store).
-const WS_KEY = "step2read.ws";
-let WS = { cur: "main", admin: false };
+const WS_KEY = DEMO ? "step2read.demo.ws." + DEMO.code : "step2read.ws";
+let WS = DEMO ? { cur: "teacher", admin: true } : { cur: "main", admin: false };
 try { const w = JSON.parse(localStorage.getItem(WS_KEY) || "null"); if (w && w.cur) WS = { ...WS, ...w }; } catch (e) {}
 const dataKey = (id) => (id === "main" ? KEY : KEY + ":" + id);
 function wsSave() { try { localStorage.setItem(WS_KEY, JSON.stringify(WS)); } catch (e) {} }
@@ -380,6 +400,7 @@ function wsRead(id) { try { const r = localStorage.getItem(dataKey(id)); return 
 function load() { const s = wsRead(WS.cur); if (s) { s.ui = { screen: s.mode ? "home" : "welcome" }; return s; } return blank(); }
 function save() { try { const c = { ...S, ui: undefined, run: undefined }; localStorage.setItem(dataKey(WS.cur), JSON.stringify(c)); } catch (e) {}  if (typeof Sync !== "undefined") Sync.soon(); }
 S = load();
+if (DEMO) { WS.admin = true; if (WS.cur === "main") WS.cur = "teacher"; S = load(); if (!S.mode) S.ui = { screen: "admin" }; }
 
 // ------------------------------------------------------------------ sync (results to the programme database)
 // Works offline: every change is saved on this phone first. Whenever the phone is online,
@@ -389,7 +410,7 @@ S = load();
 const SYNC_URL = "https://yfinjbgozqmtmlensjxe.supabase.co/rest/v1/rpc/s2r_sync"; // Step2Read results database (Supabase)
 const SYNC_PUBLIC_KEY = SB_KEY; // results are accepted only from a signed-in, active account
 const SYNC_KEY = "s2r-pilot-2026";
-const APP_VERSION = "1.7.1";
+const APP_VERSION = "1.8";
 const Sync = (() => {
   const META = "step2read.sync." + (Auth.uid() || "none");
   let meta = {}; try { meta = JSON.parse(localStorage.getItem(META) || "{}"); } catch (e) {}
@@ -399,7 +420,7 @@ const Sync = (() => {
   const keep = () => { try { localStorage.setItem(META, JSON.stringify(meta)); } catch (e) {} };
   keep();
   let timer = null, busy = false;
-  const enabled = () => !!SYNC_URL && Auth.signedIn() && !!Auth.profile() && Auth.profile().status === "active";
+  const enabled = () => !DEMO && !!SYNC_URL && Auth.signedIn() && !!Auth.profile() && Auth.profile().status === "active";
   function stores() { // every class or child saved on this phone
     const out = [];
     try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i);
@@ -465,6 +486,7 @@ const Sync = (() => {
     return { cls: "ok", text: "Synced", long: meta.last ? `All results sent to the programme. Last sync ${new Date(meta.last).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}.` : "Nothing to send yet." };
   }
   function paint() { const b = document.getElementById("syncchip"); if (!b) return;
+    if (DEMO) { b.hidden = false; b.className = "syncchip off"; b.textContent = "Demo · not recorded"; b.title = "This is a demo. Nothing here is sent or recorded."; return; }
     if (WS.cur !== "main") { b.hidden = false; b.className = "syncchip off"; b.textContent = "Simulation · not recorded"; b.title = "This is a simulation. Nothing here is sent or recorded."; return; }
     const st = state();
     b.hidden = !S.mode || !!S.example; b.className = "syncchip " + st.cls; b.textContent = st.text; b.title = st.long;
@@ -730,12 +752,31 @@ function renderTabs() {
 }
 function render() {
   if (Gate.takeover()) return;
+  if (DEMO && (!DEMO.ok || DEMO.locked)) { $("#tabs").hidden = true; $("#modechip").hidden = true; Sync.paint();
+    $("#app").innerHTML = (DEMO.locked ? vDemoLocked() : vDemoStart()) + `<p class="foot-note">Step2Read · © Linchpin Education</p>`; afterRender(); return; }
   const chip = $("#modechip"); const role = S.example ? (S.example === "p" ? "Example parent" : "Example class") : isParent() ? "Parent" : "Teacher";
   chip.hidden = !S.mode && !WS.admin; chip.classList.toggle("admin", !!WS.admin);
-  chip.textContent = WS.admin ? (S.ui.screen === "admin" ? "Simulation" : `Simulating · ${(PORTALS[WS.cur] || {}).short || role} ⇄`) : role;
+  chip.textContent = WS.admin ? (S.ui.screen === "admin" ? (DEMO ? "Demo" : "Simulation") : `${DEMO ? "Demo" : "Simulating"} · ${(PORTALS[WS.cur] || {}).short || role} ⇄`) : role;
   const fn = { welcome: vWelcome, setup: vSetup, home: vHome, learners: vLearners, learner: vLearner, assess: vAssess, result: vResult, plan: vPlan, session: vSession, more: vMore, paste: vPaste, links: vLinks, admin: vAdmin }[S.ui.screen] || vHome;
   Sync.paint();
-  $("#app").innerHTML = (WS.admin && WS.cur !== "main" && S.ui.screen !== "admin" ? `<div class="banner info small" style="margin-bottom:14px"><b>Simulation:</b> nothing here is sent or recorded. <button class="btn ghost mat" data-act="adminConsole">Simulation page</button></div>` : "") + (S.ui.flashTop ? `<div class="banner small" style="margin-bottom:14px">${esc(S.ui.flashTop)}</div>` : "") + fn().replace(/([.!?])”\./g, "$1”") + `<p class="foot-note">Step2Read · © Linchpin Education</p>`; renderTabs(); afterRender();
+  $("#app").innerHTML = (WS.admin && WS.cur !== "main" && S.ui.screen !== "admin" ? `<div class="banner info small" style="margin-bottom:14px"><b>${DEMO ? "Demo" : "Simulation"}:</b> nothing here is sent or recorded. <button class="btn ghost mat" data-act="adminConsole">${DEMO ? "Demo home" : "Simulation page"}</button></div>` : "") + (S.ui.flashTop ? `<div class="banner small" style="margin-bottom:14px">${esc(S.ui.flashTop)}</div>` : "") + fn().replace(/([.!?])”\./g, "$1”") + `<p class="foot-note">Step2Read · © Linchpin Education</p>`; renderTabs(); afterRender();
+}
+function vDemoStart() {
+  const err = S.ui.demoErr;
+  return `<form class="stack auth" id="demoStartForm" novalidate>
+    <div class="stack-s"><p class="label">Step2Read · Demo</p><h1>Explore Step2Read</h1>
+      <p class="muted">Try the app as a teacher or a parent: run a reading check, see how children are grouped by level, and open the daily lessons. Everything you try stays on this phone. Nothing is sent or recorded.</p></div>
+    ${err ? `<div class="banner" role="alert">${esc(err)}</div>` : ""}
+    <div class="card stack">
+      <label class="f">Your name (optional)<input id="dm_name" autocomplete="name" maxlength="80"></label>
+      <label class="f">Your organisation (optional)<input id="dm_org" autocomplete="organization" maxlength="120"></label>
+      <p class="small muted">If you add these, they are shared only with the Step2Read team, so we know who is exploring.</p>
+      <button class="btn primary block" ${S.ui.demoBusy ? "disabled" : ""}>${S.ui.demoBusy ? "Opening the demo…" : "Start the demo"}</button>
+      <p class="small muted">Starting needs the internet. After that, the demo works offline.</p></div></form>`;
+}
+function vDemoLocked() {
+  return `<div class="stack auth"><div class="stack-s"><p class="label">Step2Read · Demo</p><h1>This demo has ended</h1>
+    <p class="muted">${esc(DEMO.locked)}</p><p class="muted">To keep exploring Step2Read, ask the person who sent you the link for a new one.</p></div></div>`;
 }
 function afterRender() { const f = document.querySelector("[data-autofocus]"); if (f) f.focus(); }
 
@@ -960,7 +1001,7 @@ function startRun(id) {
   const ln = S.learners.find((x) => x.id === id); const n = (ln.assessments || []).length;
   if (!lgrade(ln)) { go("learner", { id, flash: `Choose ${ln.name}'s grade first. It decides which reading check ${ln.name} gets.` }); return; }
   if (ln.pending) { resumeRun(id); return; }   // a check stopped part-way: finish it, don't start another
-  const form = n === 0 ? "A" : n === 1 ? "B" : n % 2 === 0 ? "C" : "B";
+  const form = DEMO ? "A" : n === 0 ? "A" : n === 1 ? "B" : n % 2 === 0 ? "C" : "B";   // demos use Form A only
   S.run = { learnerId: id, form, grade: lgrade(ln), r: {}, d: {}, step: "A", phase: "screener", level: null, cur: null };
   newStep(); go("assess");
 }
@@ -1479,6 +1520,10 @@ function stepHTML(steps, start, total) {
 function withMats(steps, d) { const sets = daySets(d); return steps.map((s) => { const x = [...s]; x.matHTML = s[3] && sets[s[3]] ? matBtn(sets[s[3]]) : s[3] === "aloud" ? matBtn(readAloudSet(d.unit)) : ""; if (!x.matHTML) x[3] = null; return x; }); }
 function vSession() {
   SETS = [];
+  if (DEMO && S.plan && (S.ui.week || weekOfPlan()) > DEMO_WEEKS) { const w = S.ui.week || weekOfPlan();
+    return `<div class="stack"><div class="row between"><div><p class="label">Week ${w}</p><h1>${isParent() ? "Today at home" : "Today's session"}</h1></div>
+      <select id="weekSel" aria-label="Week" style="width:auto">${Array.from({ length: CYCLE }, (_, i) => `<option value="${i + 1}" ${i + 1 === w ? "selected" : ""}>Week ${i + 1}</option>`).join("")}</select></div>
+      <div class="card stack-s"><h3>Week ${w} is part of the full programme</h3><p class="muted">In the demo, lessons are open for weeks 1 and ${DEMO_WEEKS}. Choose one of them above to see the daily lessons, cards and stories.</p></div></div>`; }
   if (!S.plan || !S.plan.groups.length) return `<div class="stack"><h1>Today</h1><div class="card"><p class="muted">${!S.plan ? "Make the plan first." : isParent() ? `${esc(S.learners[0].name)} reads at grade level. Read a storybook together for ${S.plan.minutes} minutes: take turns reading pages, then talk about the story in any language you like.` : "Everyone is at grade level: independent reading."}</p></div></div>`;
   const w = S.ui.week || weekOfPlan(); const dow = new Date().getDay(); const day = S.ui.day || (dow >= 1 && dow <= 5 ? dow : 1);
   const G = S.plan.groups; const wp = G.map((g) => weekPlan(g, w)); const D = wp.map((p) => p.days[day - 1]); const M = S.plan.minutes;
@@ -1547,7 +1592,7 @@ function drawReader() {
   else { inner = `<div class="big text"><div class="label" style="font-family:var(--ui);margin-bottom:8px">${esc(set.title)}${set.names && set.names.length ? ` · names: ${set.names.map(esc).join(", ")}` : ""}</div>${esc(set.text)}
     ${set.words ? `<p class="small" style="font-family:var(--ui)">Words to teach: ${set.words.map(esc).join(", ")}</p>` : ""}
     ${set.qs ? `<ol class="small" style="font-family:var(--ui)">${set.qs.map((q) => `<li>${esc(q)}</li>`).join("")}</ol>` : ""}</div>`; }
-  R.innerHTML = `<div class="bar"><b>${esc(set.label || set.title || "")}</b><div class="row" style="gap:6px">
+  R.innerHTML = `<div class="bar"><b>${DEMO ? "Demo · " : ""}${esc(set.label || set.title || "")}</b><div class="row" style="gap:6px">
 <button class="btn" data-act="closeReader">Close</button></div></div>
     <div class="sheet">${inner}</div>
     <div class="foot"><button class="btn" data-act="prevCard" ${i === 0 ? "disabled" : ""}>← Back</button><span class="small muted" style="font-variant-numeric:tabular-nums">${count > 1 ? `${i + 1} / ${count}` : ""}</span>
@@ -1561,7 +1606,18 @@ function shareText() {
   const c = levelCounts(); return `Step2Read · ${S.setup.school || "My class"} (${gradeMix()}): ` + LEVELS.filter((l) => c[l]).map((l) => `${l} ${c[l]}`).join(", ") +
     `. ${S.plan ? `Plan week ${weekOfPlan()} of 10.` : ""}`;
 }
+function vDemoMore() {
+  return `<div class="stack"><h1>About this demo</h1>
+  <div class="card stack-s"><h3>Step2Read demo${DEMO.label ? ` · ${esc(DEMO.label)}` : ""}</h3>
+    <p class="small">Everything you try stays on this phone. Nothing is sent or recorded.${DEMO.until ? ` This link works until ${esc(new Date(DEMO.until).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }))}.` : ""}</p>
+    <p class="small muted">The demo allows up to ${DEMO_MAX_LEARNERS} learners, opens lessons for weeks 1 and ${DEMO_WEEKS}, and uses the first version of the reading check. The full programme has none of these limits.</p>
+    <div class="row"><button class="btn primary" data-act="adminConsole">Demo home: teacher, parent and examples</button></div></div>
+  <div class="card stack-s"><h3>Start again</h3><p class="small muted">Erase what you've tried in this demo and start fresh.</p>
+    <div class="row">${S.ui.confirmReset ? `<button class="btn danger" data-act="demoErase">Yes, erase the demo</button><button class="btn ghost" data-act="cancelReset">Keep it</button>` : `<button class="btn" data-act="askReset">Erase and start again</button>`}</div></div>
+  <div class="card stack-s"><h3>Leave the demo</h3><p class="small muted">Closes the demo on this phone and erases what you tried.</p><div><button class="btn ghost" data-act="demoLeave">Leave the demo</button></div></div></div>`;
+}
 function vMore() {
+  if (DEMO) return vDemoMore();
   const data = JSON.stringify({ ...S, ui: undefined, run: undefined, reader: undefined });
   return `<div class="stack"><h1>Data and settings</h1>
   <div class="card stack-s"><h3>Sync to the programme</h3><p class="small" id="syncCard">${esc(Sync.state().long)}</p>
@@ -1671,7 +1727,7 @@ function homeCard(ln) {
         <div class="grid2"><label class="f">Home minutes a day<select data-lf="hm" data-id="${ln.id}">${[10, 15, 20].map((m) => `<option ${m === L.hm ? "selected" : ""}>${m}</option>`).join("")}</select></label>
           <label class="f">Home days a week<select data-lf="hd" data-id="${ln.id}">${[3, 4, 5].map((m) => `<option ${m === L.hd ? "selected" : ""}>${m}</option>`).join("")}</select></label></div>
         <label class="f">Note for the parent (optional)<textarea data-lf="note" data-id="${ln.id}" style="min-height:64px" placeholder="e.g. Amani is doing well with s, l, i, p. Please practise every evening.">${esc(L.note || "")}</textarea></label>
-        <div class="row"><a class="btn primary" id="waSend" data-act="sentLink" data-id="${ln.id}" href="${waHref(L.phone, msg)}" target="_blank" rel="noopener">Send on WhatsApp</a>
+        <div class="row" ${DEMO ? "hidden" : ""}><a class="btn primary" id="waSend" data-act="sentLink" data-id="${ln.id}" href="${waHref(L.phone, msg)}" target="_blank" rel="noopener">Send on WhatsApp</a>
           <button class="btn" data-act="copyLink" data-id="${ln.id}">Copy message</button><span class="small muted" id="cpMsg"></span></div>
         ${WS.admin ? `<button class="btn maize" data-act="adminAsParent" data-id="${ln.id}">Test: open as ${esc(ln.name)}'s parent</button>` : ""}
         <textarea id="msgBox" readonly style="min-height:70px;font-size:.72rem">${esc(msg)}</textarea>
@@ -1683,7 +1739,7 @@ function vLinks() {
     <p class="small muted">Send each family their child's link once. Send again only when it says "Update to send" (after a progress check or a plan change).</p>
     <div class="card"><div class="list">${S.learners.map((ln) => { const L = linkOf(ln); const a = latest(ln);
       return `<div class="li"><div style="min-width:0"><div class="name">${esc(ln.name)} ${homeBadge(ln)}</div><div class="small muted">${esc(linkStatus(ln))}${a ? ` · ${a.level}` : " · not checked yet"}</div></div>
-      <div class="row" style="gap:6px">${a && S.plan ? `<a class="btn ${!L.sentAt || needsUpdate(ln) ? "primary" : ""}" data-act="sentLink" data-id="${ln.id}" href="${waHref(L.phone, enrolMessage(ln))}" target="_blank" rel="noopener">WhatsApp</a>` : ""}
+      <div class="row" style="gap:6px">${a && S.plan && !DEMO ? `<a class="btn ${!L.sentAt || needsUpdate(ln) ? "primary" : ""}" data-act="sentLink" data-id="${ln.id}" href="${waHref(L.phone, enrolMessage(ln))}" target="_blank" rel="noopener">WhatsApp</a>` : ""}
         <button class="btn ghost" data-act="openLearner" data-id="${ln.id}">Open</button></div></div>`; }).join("")}</div></div></div>`;
 }
 function linkSummaryCard() {
@@ -1751,7 +1807,7 @@ function vHomeLinked() {
   <div class="card stack-s" id="report"><h3>At home this week</h3>
     <div class="hdays">${[1, 2, 3, 4, 5].map((d) => { const x = wk.find((y) => y[1] === d); return `<span class="${x ? "done " + x[3] : hdays.includes(d) ? "" : "off"}">D${d}<small>${x ? RATE[x[3]] : hdays.includes(d) ? "–" : "school"}</small></span>`; }).join("")}</div>
     <label class="f">Message for the teacher (optional)<textarea id="draftNote" style="min-height:60px" placeholder="e.g. He enjoyed the story but found th hard.">${esc(S.draftNote || "")}</textarea></label>
-    <div class="row"><a class="btn ${unsent ? "primary" : ""}" id="waReport" data-act="sentReport" href="${waHref(S.link.tp, msg)}" target="_blank" rel="noopener">Send update on WhatsApp</a>
+    <div class="row">${DEMO ? "" : `<a class="btn ${unsent ? "primary" : ""}" id="waReport" data-act="sentReport" href="${waHref(S.link.tp, msg)}" target="_blank" rel="noopener">Send update on WhatsApp</a>`}
       <button class="btn" data-act="copyReport">Copy</button>${WS.admin ? `<button class="btn maize" data-act="adminToTeacher">Test: deliver to the teacher portal</button>` : ""}<span class="small muted" id="cpMsg">${S.link.lastSent ? `Last sent ${fmtDate(S.link.lastSent)}` : ""}</span></div></div>
   <div class="card stack-s"><div class="row between"><h3>Progress</h3><button class="btn" data-act="homeCheck">Home check</button></div>
     ${S.ui.confirmCheck ? `<div class="banner small stack-s"><span>The last check was ${S.ui.confirmCheck} days ago. Checks less than two weeks apart rarely show real change, and too much testing tires children. Run it anyway?</span>
@@ -1843,12 +1899,13 @@ function vAdmin() {
       <div class="row" style="gap:6px"><button class="btn ${has ? "primary" : ""}" data-act="openPortal" data-v="${id}">${has ? "Open" : P.example ? "Load" : "Set up"}</button>
       ${has ? `<button class="btn ghost" data-act="wsAskReset" data-v="${id}" aria-label="Reset ${P.label}">Reset</button>` : ""}</div></div>`; };
   return `<div class="stack">
-  <div class="stack-s"><p class="label">Simulation · this phone only</p><h1>Simulate a user</h1>
-    <p class="muted">Use Step2Read exactly as a teacher or a parent would. <b>Nothing you do in a simulation is sent or recorded</b>: it stays on this phone. Each view keeps its own data, so you can switch back and forth. Tap the label at the top right to come back here.</p></div>
-  <div class="card stack-s"><h3>Simulate</h3><div class="list">${["teacher", "parent"].map(row).join("")}</div>
+  ${DEMO ? `<div class="stack-s"><p class="label">Step2Read · Demo${DEMO.label ? ` · ${esc(DEMO.label)}` : ""}</p><h1>Explore Step2Read</h1>
+    <p class="muted">Try the app as a teacher or as a parent, or open a ready-made example class. <b>Everything stays on this phone; nothing is sent or recorded.</b> Tap the label at the top right to come back here.</p></div>` : `<div class="stack-s"><p class="label">Simulation · this phone only</p><h1>Simulate a user</h1>
+    <p class="muted">Use Step2Read exactly as a teacher or a parent would. <b>Nothing you do in a simulation is sent or recorded</b>: it stays on this phone. Each view keeps its own data, so you can switch back and forth. Tap the label at the top right to come back here.</p></div>`}
+  <div class="card stack-s"><h3>${DEMO ? "Try it as" : "Simulate"}</h3><div class="list">${["teacher", "parent"].map(row).join("")}</div>
     <p class="small muted">To try the school–home link on one phone: as the teacher, open a learner and tap <b>Test: open as this child's parent</b>. As the parent, tap <b>Test: deliver to the teacher portal</b>.</p></div>
   <div class="card stack-s"><h3>Examples</h3><div class="list">${["ex-g2", "ex-g1", "ex-p"].concat(ids.includes("main") ? ["main"] : []).map(row).join("")}</div></div>
-  <div class="row"><button class="btn ghost" data-act="adminOff">Leave the simulation</button></div>
+  <div class="row">${DEMO ? `<button class="btn ghost" data-act="demoLeave">Leave the demo</button>` : `<button class="btn ghost" data-act="adminOff">Leave the simulation</button>`}</div>
 </div>`;
 }
 function openPortal(id) {
@@ -1897,6 +1954,7 @@ const Gate = (() => {
 
   // Which screen should show? null means the reading app.
   function route() {
+    if (DEMO) { G.screen = null; return; }   // a demo never signs in and never sees the portal
     if (Auth.join) { G.screen = "join"; return; }
     if (Auth.link && Auth.link.error) { G.screen = "signin"; G.err = Auth.link.error; Auth.clearLink(); return; }
     if (Auth.link && Auth.link.type) Auth.clearLink();
@@ -1915,7 +1973,7 @@ const Gate = (() => {
 
   function paintChips() {
     const a = document.getElementById("acctchip"); if (!a) return; const p = me();
-    a.hidden = !p || ["signin", "setpw", "forgot", "loading", "join"].includes(G.screen);
+    a.hidden = !!DEMO || !p || ["signin", "setpw", "forgot", "loading", "join"].includes(G.screen);
     if (!p) return;
     a.textContent = isStaff(p) ? (G.screen === "portal" ? first(p.full_name) : "Portal") : first(p.full_name);
     a.dataset.g = isStaff(p) && G.screen !== "portal" ? "toPortal" : "account";
@@ -2020,12 +2078,13 @@ const Gate = (() => {
     const bad = [people, schools, summary, learners].find((r) => !r.ok);
     if (bad) { if (bad.status === 401) { await Auth.token(true); } G.data = { error: bad.offline ? "Couldn't reach the programme database. Check the internet and tap Refresh." : "The programme data couldn't load. Tap Refresh to try again." }; draw(); return; }
     G.data = { people: people.j || [], schools: schools.j || [], allLearners: learners.j || [], at: new Date().toISOString() };
+    if ((me() || {}).role === "super_admin") { const dl = await Auth.rpc("s2r_demo_list"); G.data.demo = dl.ok && dl.j && dl.j.ok ? dl.j.links || [] : null; }
     scope();
     draw();
   }
   function vPortal() {
     const p = me(); const sup = isProg(p);
-    const tabs = [["overview", "Overview"], ["results", "Results"], ["people", "People"]].concat(sup ? [["schools", "Schools"]] : []);
+    const tabs = [["overview", "Overview"], ["results", "Results"], ["people", "People"]].concat(sup ? [["schools", "Schools"]] : []).concat(p.role === "super_admin" ? [["demo", "Demo links"]] : []);
     if (!G.data && !G.loading) setTimeout(() => loadData(), 0);
     const scope = sup ? "All schools" : esc(p.school_code || "");
     const D = G.data || {};
@@ -2033,7 +2092,7 @@ const Gate = (() => {
     if (!G.data) body = `<div class="card"><p class="muted">Loading programme data…</p></div>`;
     else if (D.offline) body = `<div class="card stack-s"><h3>You're offline</h3><p class="muted">Programme results need the internet. Connect and tap Refresh.</p></div>`;
     else if (D.error) body = `<div class="banner">${esc(D.error)}</div>`;
-    else body = { overview: pOverview, results: pResults, people: pPeople, schools: pSchools }[G.tab](D, p);
+    else body = { overview: pOverview, results: pResults, people: pPeople, schools: pSchools, demo: pDemo }[G.tab](D, p);
     return `<div class="stack">
       <div class="row" style="justify-content:space-between;align-items:flex-end"><div class="stack-s"><p class="label">${ROLE_LABEL[p.role]} · ${scope}</p><h1>Programme portal</h1></div>
         <div class="row"><button class="btn mat" data-g="refresh" ${G.loading ? "disabled" : ""}>${G.loading ? "Refreshing…" : "Refresh"}</button><button class="btn mat primary" data-g="toApp">Open the reading app</button>${isProg(p) ? `<button class="btn mat" data-g="simulate">Simulate a teacher or parent</button>` : ""}</div></div>
@@ -2181,6 +2240,37 @@ const Gate = (() => {
       <label class="f">Type <b>${esc(s.code)}</b> to confirm<input id="del_confirm" autocomplete="off" autocapitalize="characters" style="text-transform:uppercase"></label>
       <div class="row"><button class="btn danger" ${G.busy ? "disabled" : ""}>Delete permanently</button><button type="button" class="btn ghost" data-g="editClose">Cancel</button></div></form>`;
   }
+  // ---- Demo links (super admin only): create, share, watch activity, switch off
+  const DEMO_URL = "https://step2read.linchpineducation.com/";   // demo links use the Step2Read address on the Linchpin domain (same app, hosted on Netlify)
+  const demoUrl = (code) => DEMO_URL + "#demo=" + code;
+  const demoMsg = (l) => `Hello! Here is your link to explore Step2Read, our foundational reading programme app:\n\n${demoUrl(l.code)}\n\nTry it as a teacher or as a parent. Everything you try stays on your phone. The link works until ${new Date(l.expires_at).toLocaleDateString("en-GB", { day: "numeric", month: "long" })}.`;
+  function pDemo(D, p) {
+    if (p.role !== "super_admin") return `<div class="card"><p class="muted">Only the super admin can manage demo links.</p></div>`;
+    if (!D.demo) return `<div class="banner">Demo links couldn't load. Tap Refresh to try again.</div>`;
+    const now = Date.now();
+    const st = (l) => (!l.active ? ["Switched off", ""] : new Date(l.expires_at).getTime() < now ? ["Expired", ""] : ["Active", "ok"]);
+    const nw = G.demoNew ? D.demo.find((l) => l.code === G.demoNew) : null;
+    return `${nw ? `<div class="card stack-s" style="border-color:var(--maize)"><h3>Link ready for ${esc(nw.label)}</h3>
+        <p class="small"><b>${esc(demoUrl(nw.code))}</b></p>
+        <div class="row"><a class="btn primary" href="https://wa.me/?text=${encodeURIComponent(demoMsg(nw))}" target="_blank" rel="noopener">Send on WhatsApp</a><button class="btn" data-g="demoCopy" data-code="${esc(nw.code)}">Copy message</button><button class="btn ghost" data-g="demoDone">Done</button></div>
+        <p class="small muted">WhatsApp opens so you can choose who to send it to.</p></div>` : ""}
+      <form class="card stack-s" id="g_demo" novalidate><h3>Create a demo link</h3>
+        <p class="small muted">Visitors explore Step2Read as a teacher or parent with no account. Nothing they enter is sent or recorded; you see only when the link is opened, on how many phones, and the name and organisation they choose to give.</p>
+        <label class="f">Who is it for?<input id="d_label" placeholder="e.g. Pursue – Harriet" maxlength="80" required></label>
+        <div class="grid2"><label class="f">Works for<select id="d_days">${[7, 14, 30].map((d) => `<option value="${d}" ${d === 14 ? "selected" : ""}>${d} days</option>`).join("")}</select></label>
+          <label class="f">Phones allowed<select id="d_phones">${[1, 2, 3, 5, 10, 25].map((d) => `<option value="${d}" ${d === 3 ? "selected" : ""}>${d}</option>`).join("")}</select></label></div>
+        <div class="row"><button class="btn primary" ${G.busy ? "disabled" : ""}>Create link</button></div></form>
+      <div class="card"><div class="list">${D.demo.map((l) => { const [t, cls] = st(l); const opens = l.opens || []; const n = opens.reduce((a, o) => a + (o.opens || 0), 0);
+        const last = opens.reduce((a, o) => (a && a > o.last_at ? a : o.last_at), null);
+        const who = opens.filter((o) => o.visitor_name || o.visitor_org).map((o) => esc([o.visitor_name, o.visitor_org].filter(Boolean).join(", ")));
+        return `<div class="li person"><div style="min-width:0"><div class="name">${esc(l.label)} <span class="hb ${cls}">${t}</span></div>
+          <div class="small muted">Until ${fmtD(l.expires_at)} · ${opens.length} of ${l.max_devices} phone${l.max_devices === 1 ? "" : "s"} · ${n ? `opened ${n} time${n === 1 ? "" : "s"}, last ${fmt(last)}` : "not opened yet"}</div>
+          ${who.length ? `<div class="small">Visitors: ${who.join("; ")}</div>` : ""}
+          <div class="small muted">${esc(demoUrl(l.code))}</div></div>
+          <div class="row pa"><button class="btn mat" data-g="demoCopy" data-code="${esc(l.code)}">Copy message</button>
+            <button class="btn mat" data-g="demoExtend" data-code="${esc(l.code)}">Add 14 days</button>
+            ${l.active ? `<button class="btn mat danger" data-g="demoOff" data-code="${esc(l.code)}">Switch off</button>` : `<button class="btn mat" data-g="demoOn" data-code="${esc(l.code)}">Switch on</button>`}</div></div>`; }).join("") || `<p class="muted">No demo links yet.</p>`}</div></div>`;
+  }
   function pSchools(D) {
     const count = (c) => D.people.filter((x) => x.school_code === c && x.role === "facilitator").length;
     return `<form class="card stack-s" id="g_school" novalidate><h3>Add a school</h3>
@@ -2213,7 +2303,15 @@ const Gate = (() => {
   }
   function download(name, text) { const b = new Blob(["﻿" + text], { type: "text/csv" }); const u = URL.createObjectURL(b); const a = document.createElement("a"); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 2000); }
 
+  const demoSet = (el, body, ok) => busy(async () => { const r = await Auth.rpc("s2r_demo_set", { p_code: el.dataset.code, ...body });
+    if (r.j && r.j.ok) { say("", ok); await loadData(true); } else say((r.j && r.j.error) || "That didn't save. Try again."); });
   const clicks = {
+    demoOff: (el) => demoSet(el, { p_active: false }, "Demo link switched off. It stops working the next time it's opened online."),
+    demoOn: (el) => demoSet(el, { p_active: true }, "Demo link switched back on."),
+    demoExtend: (el) => demoSet(el, { p_add_days: 14 }, "14 more days added to the demo link."),
+    demoDone: () => { G.demoNew = null; say(); draw(); },
+    demoCopy: async (el) => { const l = ((G.data || {}).demo || []).find((x) => x.code === el.dataset.code); if (!l) return;
+      try { await navigator.clipboard.writeText(demoMsg(l)); say("", "Message copied. Paste it into WhatsApp or an email."); } catch (e) { say("", demoUrl(l.code)); } },
     peek: (el) => { const i = document.getElementById(el.dataset.v); if (i) { i.type = i.type === "password" ? "text" : "password"; el.textContent = i.type === "password" ? "Show" : "Hide"; } },
     forgot: () => { say(); G.screen = "forgot"; draw(); },
     toSignin: () => { say(); G.screen = "signin"; draw(); },
@@ -2301,6 +2399,12 @@ const Gate = (() => {
         else say((r.j && r.j.error) || "The school couldn't be deleted. Check the internet and try again.");
       });
     },
+    g_demo: () => busy(async () => {
+      const label = val("d_label").trim(); if (!label) { say("Say who the link is for, so you can recognise it later."); return; }
+      const r = await Auth.rpc("s2r_demo_create", { p_label: label, p_days: +val("d_days") || 14, p_max_devices: +val("d_phones") || 3 });
+      if (r.j && r.j.ok) { G.demoNew = r.j.code; say("", `Demo link created for ${label}.`); await loadData(true); window.scrollTo(0, 0); }
+      else say((r.j && r.j.error) || "The demo link couldn't be created. Try again.");
+    }),
     g_school: () => busy(async () => {
       const r = await Auth.rpc("s2r_create_school", { p_code: null, p_name: val("s_name") });
       if (r.j && r.j.ok) { const wk = +val("s_weeks") || 10; if (wk !== 10) await Auth.rpc("s2r_set_school_weeks", { p_code: r.j.code, p_weeks: wk });
@@ -2388,6 +2492,8 @@ document.addEventListener("click", async (e) => {
     copySum: async () => { try { await navigator.clipboard.writeText(shareText()); el.textContent = "Copied"; } catch (x) {} },
     restore: () => { try { const s = JSON.parse($("#rs").value); if (!s || !Array.isArray(s.learners)) throw 0; S = { ...blank(), ...s, ui: { screen: "home" } }; save(); render(); } catch (x) { $("#rsMsg").textContent = "That text is not a Step2Read backup. Paste the whole backup and try again."; } },
     askReset: () => { S.ui.confirmReset = true; render(); }, cancelReset: () => { S.ui.confirmReset = false; render(); },
+    demoErase: () => { for (const id of Object.keys(PORTALS)) { try { localStorage.removeItem(dataKey(id)); } catch (x) {} } WS.cur = "teacher"; wsSave(); S = blank(); S.ui = { screen: "admin" }; render(); },
+    demoLeave: () => { try { for (const id of Object.keys(PORTALS)) localStorage.removeItem(dataKey(id)); localStorage.removeItem(WS_KEY); localStorage.removeItem("step2read.demo"); } catch (x) {} location.reload(); },
     adminOn: () => { WS.admin = true; wsSave(); save(); go("admin"); },
     adminOff: () => { save(); WS.admin = false; WS.cur = "main"; wsSave(); S = load(); render(); },
     adminConsole: () => { if (WS.admin) go("admin"); },
@@ -2434,6 +2540,13 @@ document.addEventListener("change", (e) => {
   if (e.target.id === "weekSel") { S.ui.week = +e.target.value; render(); }
   if (e.target.dataset && e.target.dataset.lgrade) { const ln = S.learners.find((x) => x.id === e.target.dataset.lgrade); if (ln) { ln.grade = e.target.value; save(); S.ui.flash = `${ln.name} is now in ${GRADE_LABEL[ln.grade]}. Their next reading check will use it.`; render(); } }
 });
+document.addEventListener("submit", async (e) => {
+  if (e.target.id !== "demoStartForm") return; e.preventDefault();
+  S.ui.demoBusy = true; S.ui.demoErr = ""; const name = $("#dm_name").value.trim(), org = $("#dm_org").value.trim(); render();
+  const r = await demoCheck(name, org); S.ui.demoBusy = false;
+  if (r.ok) { WS.admin = true; WS.cur = "teacher"; wsSave(); S = load(); if (!S.mode) S.ui = { screen: "admin" }; render(); window.scrollTo(0, 0); return; }
+  S.ui.demoErr = r.offline ? "Starting the demo needs the internet. Connect and tap Start again." : r.error; render();
+});
 document.addEventListener("submit", (e) => {
   if (e.target.id !== "setupForm") return; e.preventDefault();
   const p = S.ui.mode === "parent"; const v = (id) => (document.getElementById(id) || {}).value || "";
@@ -2441,6 +2554,7 @@ document.addEventListener("submit", (e) => {
   let groups = [];
   if (!p) {
     groups = readGradeGroups();
+    if (DEMO && new Set(groups.flatMap((g) => g.names)).size > DEMO_MAX_LEARNERS) { const m = $("#ggMsg"); m.hidden = false; m.textContent = `The demo allows up to ${DEMO_MAX_LEARNERS} learners. The full programme has no limit.`; m.scrollIntoView({ block: "center" }); return; }
     if (groups.some((g) => g.names.length && !g.grade)) { const m = $("#ggMsg"); m.hidden = false; m.textContent = "Choose a grade for each group of names."; m.scrollIntoView({ block: "center" }); return; }
   } else if (!v("f_grade")) { alertBox("Choose your child's grade."); return; }
   S.setup = { ...(S.setup || {}), name: v("f_name").trim(), school: p ? "" : v("f_school").trim(), minutes: +v("f_min"), days: +v("f_days") };
@@ -2457,6 +2571,10 @@ setCycle(Gate.weeks() || (S.setup && S.setup.weeks) || 10);
 if (S.plan && ((S.plan.v || 0) < 2 || (S.plan.weeks || 10) !== CYCLE) && !(S.link && S.mode === "parent") && S.learners.some(latest)) { try { makePlan(); } catch (e) {} }
 try { const c = new URLSearchParams(location.search).get("code"); if (c) S.ui = { screen: "paste", pre: "S2R-" + c }; } catch (e) {}
 Gate.start();
+if (DEMO && DEMO.ok) {
+  if (DEMO.until && new Date(DEMO.until) < new Date()) { DEMO.locked = "This demo link has expired."; demoKeep(); render(); }
+  else if (navigator.onLine) demoCheck().then((r) => { if (r && r.ok === false && ["off", "expired", "unknown"].includes(r.code)) { DEMO.locked = r.error; demoKeep(); render(); } });
+}
 Sync.run(false);
 if ("serviceWorker" in navigator && location.protocol !== "file:") { window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {})); }
 
